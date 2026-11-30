@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的版本号标签（例如 v1.0.1）"
+        description: "要发布的版本号标签（例如 v1.1.0）"
         required: true
         type: string
 
@@ -15,48 +15,64 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      assembly_ver: ${{ steps.ver.outputs.assembly_ver }}
+    steps:
+      - name: Resolve Version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          VERSION="${TAG#v}"
+          NUMERIC_BASE="${VERSION%%-*}"
+          IFS='.' read -r p1 p2 p3 _ <<< "$NUMERIC_BASE"
+          p1="${p1:-1}"
+          p2="${p2:-0}"
+          p3="${p3:-0}"
+          ASSEMBLY_VER="${p1}.${p2}.${p3}.0"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "assembly_ver=$ASSEMBLY_VER" >> "$GITHUB_OUTPUT"
+          echo "Tag=$TAG Version=$VERSION AssemblyVersion=$ASSEMBLY_VER"
+
+  build-windows:
+    needs: resolve-version
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.resolve-version.outputs.tag }}
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
-      - name: Resolve Version
-        id: ver
-        shell: pwsh
-        run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
-          $version = $tag.TrimStart("v")
-          $numericBase = ($version -split "-")[0]
-          $parts = $numericBase.Split(".")
-          while ($parts.Count -lt 3) { $parts += "0" }
-          $assemblyVer = "$($parts[0]).$($parts[1]).$($parts[2]).0"
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "assembly_ver=$assemblyVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Tag: $tag | Version: $version | AssemblyVersion: $assemblyVer"
-
       - name: Build Zquick (net48 Release)
         shell: pwsh
         run: |
           dotnet build Zquick.csproj -c Release `
-            -p:Version=${{ steps.ver.outputs.version }} `
-            -p:InformationalVersion=${{ steps.ver.outputs.version }} `
-            -p:AssemblyVersion=${{ steps.ver.outputs.assembly_ver }} `
-            -p:FileVersion=${{ steps.ver.outputs.assembly_ver }} `
+            -p:Version=${{ needs.resolve-version.outputs.version }} `
+            -p:InformationalVersion=${{ needs.resolve-version.outputs.version }} `
+            -p:AssemblyVersion=${{ needs.resolve-version.outputs.assembly_ver }} `
+            -p:FileVersion=${{ needs.resolve-version.outputs.assembly_ver }} `
             -o publish
           if (-not (Test-Path "publish\Zquick.exe")) {
             throw "publish\Zquick.exe not found!"
           }
-          Get-Item "publish\Zquick.exe" | Select-Object Name, Length
 
       - name: Build Windows Installer (Inno Setup 6)
         shell: pwsh
@@ -67,7 +83,6 @@ jobs:
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
           if (-not $iscc) {
-            Write-Host "Inno Setup 6 not pre-installed, installing via Chocolatey..."
             choco install innosetup -y --no-progress
             $iscc = @(
               "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
@@ -80,64 +95,94 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "installer\Zquick.iss"
+          & $iscc "/DMyAppVersion=${{ needs.resolve-version.outputs.version }}" "installer\Zquick.iss"
           if ($LASTEXITCODE -ne 0) {
             throw "ISCC.exe failed with exit code $LASTEXITCODE"
           }
 
-      - name: Package Portable Archive & Checksums
+      - name: Package Windows Portable ZIP
         shell: pwsh
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-
+          $ver = "${{ needs.resolve-version.outputs.version }}"
           $portableZip = "dist\Zquick-Portable-v$ver-win-x64.zip"
           Compress-Archive -Path "publish\Zquick.exe", "README.md", "LICENSE" -DestinationPath $portableZip -Force
 
-          $files = Get-ChildItem -Path "dist" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
-          $sums = foreach ($f in $files) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
-          }
-          $sums | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
-          Get-Content "dist\SHA256SUMS.txt"
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/*
+
+  build-macos:
+    needs: resolve-version
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-version.outputs.tag }}
+
+      - name: Run macOS Core Tests
+        run: bash macos/Tests/run_tests.sh
+
+      - name: Build macOS Universal App, DMG & ZIP
+        run: bash macos/build.sh --version "${{ needs.resolve-version.outputs.version }}" --arch universal
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dist
+          path: macos/dist/*
+
+  publish-release:
+    needs: [resolve-version, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect Release Assets & Generate Checksums
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp artifacts/windows-dist/* release-assets/
+          cp artifacts/macos-dist/* release-assets/
+          (
+            cd release-assets
+            sha256sum * > SHA256SUMS.txt
+          )
+          ls -lh release-assets
+          cat release-assets/SHA256SUMS.txt
 
       - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
+        shell: bash
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
-          $ver = "${{ steps.ver.outputs.version }}"
+          TAG="${{ needs.resolve-version.outputs.tag }}"
+          VER="${{ needs.resolve-version.outputs.version }}"
 
-          $notes = @"
-          ## Zquick v$ver 发布说明
+          cat > /tmp/release-notes.md <<EOF
+          ## Zquick v$VER 发布说明（Windows + macOS 双平台）
 
-          基于系统原生 **.NET Framework 4.8** 构建（Windows 10/11 开箱即用、零运行库依赖），并支持 **Per-Monitor V2 高分辨率/高 DPI 自适应** 与现代 Windows 视觉样式。
+          ### Windows 安装包（.NET Framework 4.8，Win10/Win11 零运行库依赖）
+          - **\`Zquick-Setup-v$VER-win-x64.exe\`**（推荐，约 2 MB）：Windows 安装向导，支持自动注册资源管理器右键菜单及控制面板干净卸载。
+          - **\`Zquick-Portable-v$VER-win-x64.zip\`**（约 86 KB）：绿色单文件便携版，解压即用。
 
-          ### 下载文件说明
-          - **\`Zquick-Setup-v$ver-win-x64.exe\`**（推荐，约 1 MB）：Windows 安装包，支持向导勾选自动注册 Explorer 右键菜单及控制面板干净卸载。
-          - **\`Zquick-Portable-v$ver-win-x64.zip\`**（约 100 KB）：绿色单文件便携版，解压 \`Zquick.exe\` 直接运行。
-          - **\`SHA256SUMS.txt\`**：发布文件 SHA-256 校验值。
+          ### macOS 安装包（SwiftUI + Finder Sync Extension，Apple Silicon & Intel 通用）
+          - **\`Zquick-v$VER-macOS-universal.dmg\`**（推荐，约 1.9 MB）：磁盘镜像安装包，将 \`Zquick.app\` 拖入「应用程序」即可。
+          - **\`Zquick-v$VER-macOS-universal.zip\`**：App 压缩包，解压后放入「应用程序」。
+          - **首次启用提示（开源未公证构建）**：首次打开如提示「无法验证开发者」，请运行一次 \`xattr -cr /Applications/Zquick.app\` 后打开；在主界面点击 **「启用并同步右键菜单」**（或在「系统设置 → 通用 → 登录项与扩展 → 访达扩展」勾选 Zquick）即可在访达一级右键看到 **\`Zquick ▶\`** 折叠菜单。
 
-          ### 快速上手
-          1. 运行安装程序（或解压便携版运行 \`Zquick.exe\`）。
-          2. 如需打包/视频无损旋转功能，请在管理界面的 **全局设置** 中确认 \`7z.exe\` / \`ffmpeg.exe\` 路径。
-          3. 点击右上角 **「同步到右键菜单」** 后，在资源管理器中右键任意文件夹或空白处即可使用（Win11 在「显示更多选项」内）。
-          "@
+          ### 校验文件
+          - **\`SHA256SUMS.txt\`**：全部发布资产的 SHA-256 校验值。
+          EOF
 
-          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          $notes | Set-Content -Path $notesFile -Encoding UTF8
-
-          $assets = Get-ChildItem -Path "dist" -File | ForEach-Object { $_.FullName }
-
-          $exists = $false
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) { $exists = $true }
-
-          if ($exists) {
-            gh release edit $tag --title "Zquick $tag" --notes-file $notesFile
-            gh release upload $tag @assets --clobber
-          } else {
-            gh release create $tag @assets --title "Zquick $tag" --notes-file $notesFile
-          }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "Zquick $TAG" --notes-file /tmp/release-notes.md
+            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "Zquick $TAG" --notes-file /tmp/release-notes.md
+          fi

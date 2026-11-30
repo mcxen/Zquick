@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -18,5 +18,17 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Build Zquick (net48 Release)
+      - name: Build Zquick Windows (net48 Release)
         run: dotnet build Zquick.csproj -c Release --nologo
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run macOS Core Tests
+        run: bash macos/Tests/run_tests.sh
+
+      - name: Build macOS Universal App & DMG
+        run: bash macos/build.sh --version 1.1.0 --arch universal

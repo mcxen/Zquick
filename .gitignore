@@ -9,3 +9,5 @@ dist/
 config.json
 history.json
 *.tmp
+macos/build/
+macos/dist/

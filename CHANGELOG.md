@@ -5,10 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-11-30
+
+### Added
+- **原生 macOS 版 Zquick（`macos/`，Universal 二进制支持 Apple Silicon & Intel）**：
+  - 采用 **Swift + SwiftUI 主程序 + `Finder Sync Extension`（路线 3）** 架构，在访达（Finder）一级右键菜单提供 **`Zquick ▶`** 二级折叠子菜单。
+  - 主程序与扩展通过受控的只读沙盒路径权限共享 `menu.json` 菜单快照，点击菜单项经由 `zquick://` URL Scheme 立即唤起主程序窗口执行。
+  - 完整复刻 Windows 版全部 8 类动作：目录树概览、文件夹加前缀、按文件夹名重命名子文件、递归清理前缀、7zz/7z/系统 zip 批量打包（支持 Keychain 加密存密与安全移入废纸篓）、FFmpeg 无损旋转、自定义脚本以及组合流水线，支持重命名预览确认与逆序撤销。
+  - 提供一键构建打包脚本 [macos/build.sh](macos/build.sh)（输出 `.dmg` 与 `.zip`）与核心集成测试 [macos/Tests/run_tests.sh](macos/Tests/run_tests.sh)。
+- **双平台 CI / Release 流水线**：GitHub Actions 新增 `macos-latest` 并行构建与测试，推送 `v*` 标签同时自动发布 Windows 与 macOS 安装包。
+
 ## [1.0.1] - 2026-11-27
 
 ### Changed
-- 目标框架切换至 Windows 原生内置的 **.NET Framework 4.8 (`net48`)**，去除庞大的 .NET 8 独立运行库打包，单文件可执行程序缩减至 ~150 KB，安装包瘦身至 **~1 MB**，Windows 10/11 零依赖开箱即用。
+- 目标框架切换至 Windows 原生内置的 **.NET Framework 4.8 (`net48`)**，去除庞大的 .NET 8 独立运行库打包，单文件可执行程序缩减至 ~150 KB，安装包瘦身至 ~2 MB，Windows 10/11 零依赖开箱即用。
 - 重写 JSON 配置与历史记录序列化层为系统内置 `JavaScriptSerializer`，保持零外部 NuGet 依赖。
 
 ### Fixed
