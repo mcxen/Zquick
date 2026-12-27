@@ -18,6 +18,16 @@ public class RenameBatch
     public List<RenameRecord> Records { get; set; } = new();
 }
 
+public class RenameExecutionResult
+{
+    public RenameBatch? Batch { get; set; }
+    public int FailedCount { get; set; }
+    public int SkippedCount { get; set; }
+    public List<string> Errors { get; set; } = new List<string>();
+
+    public int RenamedCount => Batch?.Records.Count ?? 0;
+}
+
 public class RenamePlanItem
 {
     public string OldPath { get; set; } = "";

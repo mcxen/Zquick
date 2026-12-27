@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-27
+
+### Changed
+- **Windows 重命名默认免确认、完成后不展示结果**：内置加前缀、按文件夹名重命名、清理前缀动作默认 `ConfirmBeforeRun = false`，旧配置首次加载自动一次性迁移；右键直接触发重命名时不再打开进度结果窗口，成功或无需修改时完全静默退出，仅在存在失败项时弹出一次错误摘要。前缀输入参数与可选的「重命名前弹窗预览并确认」开关保留。
+- 撤销历史 `history.json` 改用紧凑 JSON 写入，减少全量历史序列化与美化格式化的 CPU 和磁盘开销；仅修改大小写的改名优先单次 `MoveFile` 完成。
+
+### Fixed
+- 优化 Windows 重命名速度：目录扫描合并为单次枚举，同名冲突检测改用预构建的内存 `HashSet`（涵盖文件、目录与隐藏项）替代逐项 `File.Exists` / `Directory.Exists` 磁盘与网络往返，执行阶段直接原子改名、仅在异常时回查原因。
+- 修复大批量重命名或大量跳过项时逐条 `BeginInvoke` + `TextBox.AppendText` 刷屏导致 UI 线程阻塞、进度条卡死的问题：进度窗口日志与进度改为合并批量刷新并对进度回报限流（组合流水线与管理界面测试运行同样受益）。
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

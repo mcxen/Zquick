@@ -40,7 +40,7 @@ public class HistoryService
             Directory.CreateDirectory(dir);
         }
 
-        string json = JsonHelper.Serialize(batches);
+        string json = JsonHelper.SerializeCompact(batches);
         string tempPath = HistoryFilePath + ".tmp";
         File.WriteAllText(tempPath, json, Encoding.UTF8);
         if (File.Exists(HistoryFilePath))
@@ -165,6 +165,17 @@ public class HistoryService
             return;
         }
 
+        try
+        {
+            // Windows/NTFS 的 MoveFile 原生支持仅修改大小写，一次系统调用即可完成
+            File.Move(sourcePath, destPath);
+            return;
+        }
+        catch (IOException)
+        {
+            // 部分非 Windows 文件系统不支持直接仅改大小写，回退为临时名两步改名
+        }
+
         string parent = Path.GetDirectoryName(sourcePath) ?? "";
         string tempPath = Path.Combine(parent, $".zquick_tmp_{Guid.NewGuid():N}");
         File.Move(sourcePath, tempPath);
@@ -177,6 +188,16 @@ public class HistoryService
         {
             Directory.Move(sourcePath, destPath);
             return;
+        }
+
+        try
+        {
+            Directory.Move(sourcePath, destPath);
+            return;
+        }
+        catch (IOException)
+        {
+            // 回退为临时路径两步改名
         }
 
         string parent = Path.GetDirectoryName(sourcePath) ?? "";

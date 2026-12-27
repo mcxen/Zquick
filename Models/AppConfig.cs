@@ -31,7 +31,7 @@ public class MenuAction
     public bool Enabled { get; set; } = true;
     public bool SeparatorBefore { get; set; }
     public ActionKind Kind { get; set; } = ActionKind.RenameFilesByFolder;
-    public bool ConfirmBeforeRun { get; set; } = true;
+    public bool ConfirmBeforeRun { get; set; }
 
     // 前缀与重命名相关参数
     public string DefaultPrefix { get; set; } = "";
@@ -154,7 +154,8 @@ public class AppConfig
     public bool RegisterOnBackground { get; set; } = true;
     public string SevenZipPath { get; set; } = @"C:\Program Files\7-Zip\7z.exe";
     public string FfmpegPath { get; set; } = "ffmpeg.exe";
-    public bool ConfirmRenameByDefault { get; set; } = true;
+    public bool ConfirmRenameByDefault { get; set; }
+    public bool DirectRenameDefaultsApplied { get; set; }
     public List<string> RecentPrefixes { get; set; } = new();
     public List<MenuAction> Actions { get; set; } = new();
 }
@@ -170,7 +171,8 @@ public static class DefaultConfigFactory
             RegisterOnBackground = true,
             SevenZipPath = @"C:\Program Files\7-Zip\7z.exe",
             FfmpegPath = "ffmpeg.exe",
-            ConfirmRenameByDefault = true,
+            ConfirmRenameByDefault = false,
+            DirectRenameDefaultsApplied = true,
             RecentPrefixes = new List<string>(),
             Actions = new List<MenuAction>
             {
@@ -189,7 +191,7 @@ public static class DefaultConfigFactory
                     Enabled = true,
                     Kind = ActionKind.AddFolderPrefix,
                     PromptForInput = true,
-                    ConfirmBeforeRun = true
+                    ConfirmBeforeRun = false
                 },
                 new()
                 {
@@ -203,7 +205,7 @@ public static class DefaultConfigFactory
                     NumberSeparator = "_",
                     PadDigits = 2,
                     SkipHiddenAndSystem = true,
-                    ConfirmBeforeRun = true
+                    ConfirmBeforeRun = false
                 },
                 new()
                 {
@@ -217,7 +219,7 @@ public static class DefaultConfigFactory
                     NumberSeparator = "_",
                     PadDigits = 2,
                     SkipHiddenAndSystem = true,
-                    ConfirmBeforeRun = true
+                    ConfirmBeforeRun = false
                 },
                 new()
                 {
@@ -228,7 +230,7 @@ public static class DefaultConfigFactory
                     RemovePrefixes = new List<string> { "[广告]_" },
                     Recursive = true,
                     SkipHiddenAndSystem = true,
-                    ConfirmBeforeRun = true
+                    ConfirmBeforeRun = false
                 },
                 new()
                 {

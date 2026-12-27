@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text;
 using Zquick.Models;
 using Zquick.Services;
 
@@ -20,6 +22,12 @@ public class RunProgressForm : Form
     private readonly Button _btnClose;
 
     private readonly List<RenameBatch> _executedBatches = new();
+    private readonly ConcurrentQueue<string> _pendingLogs = new ConcurrentQueue<string>();
+    private readonly object _uiUpdateLock = new object();
+    private bool _uiFlushScheduled;
+    private bool _hasLogOutput;
+    private int _pendingProgressCurrent = -1;
+    private int _pendingProgressTotal;
     private bool _isRunning;
 
     public RunProgressForm(
@@ -182,7 +190,8 @@ public class RunProgressForm : Form
         try
         {
             bool executed = await RunActionAsync(_action, isPipelineStep: false);
-            if (!executed && _executedBatches.Count == 0 && _txtLog.TextLength == 0)
+            FlushUiUpdates();
+            if (!executed && _executedBatches.Count == 0 && !_hasLogOutput)
             {
                 _isRunning = false;
                 Close();
@@ -383,15 +392,17 @@ public class RunProgressForm : Form
             () => ActionExecutor.BuildRenamePlan(action, _folderPath, runtimePrefix),
             _cts.Token);
 
-        int runnableCount = plan.Count(p => !p.Skipped);
+        int runnableCount = plan.Count(p => p.Selected && !p.Skipped);
         if (plan.Count == 0 || runnableCount == 0)
         {
+            var sb = new StringBuilder();
             foreach (RenamePlanItem skipped in plan.Where(p => p.Skipped))
             {
-                AppendLog($"[跳过] {skipped.OldName} ({skipped.SkipReason})");
+                sb.AppendLine($"[跳过] {skipped.OldName} ({skipped.SkipReason})");
             }
 
-            AppendLog("没有需要重命名的文件或文件夹。");
+            sb.AppendLine("没有需要重命名的文件或文件夹。");
+            AppendLog(sb.ToString().TrimEnd('\r', '\n'));
             UpdateProgress(1, 1);
             return true;
         }
@@ -407,7 +418,7 @@ public class RunProgressForm : Form
         }
 
         _lblStatus.Text = $"正在执行重命名：{action.Title}...";
-        RenameBatch? batch = await Task.Run(
+        RenameExecutionResult result = await Task.Run(
             () => ActionExecutor.ExecuteRenamePlan(
                 plan,
                 action.Title,
@@ -418,9 +429,9 @@ public class RunProgressForm : Form
                 _cts.Token),
             _cts.Token);
 
-        if (batch != null)
+        if (result.Batch != null)
         {
-            _executedBatches.Add(batch);
+            _executedBatches.Add(result.Batch);
         }
 
         return true;
@@ -448,13 +459,19 @@ public class RunProgressForm : Form
         AppendLog("--- 开始撤销本次重命名 ---");
         int totalRestored = 0;
         int totalSkipped = 0;
+        var undoLog = new StringBuilder();
 
         for (int i = undoable.Count - 1; i >= 0; i--)
         {
-            (int restored, int skipped) = _historyService.UndoBatch(undoable[i].Id, AppendLog);
+            (int restored, int skipped) = _historyService.UndoBatch(undoable[i].Id, line => undoLog.AppendLine(line));
             undoable[i].Undone = true;
             totalRestored += restored;
             totalSkipped += skipped;
+        }
+
+        if (undoLog.Length > 0)
+        {
+            AppendLog(undoLog.ToString().TrimEnd('\r', '\n'));
         }
 
         AppendLog($"撤销结束：已还原 {totalRestored} 项，跳过 {totalSkipped} 项。");
@@ -463,18 +480,105 @@ public class RunProgressForm : Form
 
     private void AppendLogSafe(string line)
     {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _pendingLogs.Enqueue(line);
+        ScheduleUiFlush();
+    }
+
+    private void UpdateProgressSafe(int current, int total)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        lock (_uiUpdateLock)
+        {
+            _pendingProgressCurrent = current;
+            _pendingProgressTotal = total;
+        }
+
+        ScheduleUiFlush();
+    }
+
+    private void ScheduleUiFlush()
+    {
         if (IsDisposed || !IsHandleCreated)
         {
             return;
         }
 
+        lock (_uiUpdateLock)
+        {
+            if (_uiFlushScheduled)
+            {
+                return;
+            }
+
+            _uiFlushScheduled = true;
+        }
+
         try
         {
-            BeginInvoke((Action)(() => AppendLog(line)));
+            BeginInvoke((Action)(() => FlushUiUpdates()));
         }
         catch
         {
-            // 忽略窗口关闭期间的回调
+            lock (_uiUpdateLock)
+            {
+                _uiFlushScheduled = false;
+            }
+        }
+    }
+
+    // 在 UI 线程批量合并日志与最新进度，避免每文件一次 BeginInvoke + AppendText 塞满消息队列
+    private void FlushUiUpdates(bool drainAll = false)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        int pendingCurrent;
+        int pendingTotal;
+        lock (_uiUpdateLock)
+        {
+            _uiFlushScheduled = false;
+            pendingCurrent = _pendingProgressCurrent;
+            pendingTotal = _pendingProgressTotal;
+            _pendingProgressCurrent = -1;
+        }
+
+        if (_pendingLogs.Count > 0)
+        {
+            var sb = new StringBuilder();
+            int lines = 0;
+            string? line;
+            while ((drainAll || lines < 4000) && _pendingLogs.TryDequeue(out line))
+            {
+                sb.AppendLine(line);
+                lines++;
+            }
+
+            if (sb.Length > 0)
+            {
+                _txtLog.AppendText(sb.ToString());
+                _hasLogOutput = true;
+            }
+        }
+
+        if (pendingCurrent >= 0)
+        {
+            UpdateProgress(pendingCurrent, pendingTotal);
+        }
+
+        if (!_pendingLogs.IsEmpty)
+        {
+            ScheduleUiFlush();
         }
     }
 
@@ -485,24 +589,9 @@ public class RunProgressForm : Form
             return;
         }
 
+        FlushUiUpdates(drainAll: true);
         _txtLog.AppendText(line + Environment.NewLine);
-    }
-
-    private void UpdateProgressSafe(int current, int total)
-    {
-        if (IsDisposed || !IsHandleCreated)
-        {
-            return;
-        }
-
-        try
-        {
-            BeginInvoke((Action)(() => UpdateProgress(current, total)));
-        }
-        catch
-        {
-            // 忽略窗口关闭期间的回调
-        }
+        _hasLogOutput = true;
     }
 
     private void UpdateProgress(int current, int total)

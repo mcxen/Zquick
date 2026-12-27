@@ -4,13 +4,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 ARCH_MODE="universal"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version)
-      VERSION="${2:-1.1.0}"
+      VERSION="${2:-1.1.1}"
       shift 2
       ;;
     --arch)

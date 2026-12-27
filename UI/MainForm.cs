@@ -621,6 +621,8 @@ public class MainForm : Form
 
         AppConfig defaults = DefaultConfigFactory.CreateDefault();
         _config.Actions = defaults.Actions;
+        _config.ConfirmRenameByDefault = defaults.ConfirmRenameByDefault;
+        _chkConfirmByDefault.Checked = defaults.ConfirmRenameByDefault;
         _configService.Save(_config);
         BindActionsGrid();
     }

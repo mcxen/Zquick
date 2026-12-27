@@ -31,4 +31,4 @@ jobs:
         run: bash macos/Tests/run_tests.sh
 
       - name: Build macOS Universal App & DMG
-        run: bash macos/build.sh --version 1.1.0 --arch universal
+        run: bash macos/build.sh --version 1.1.1 --arch universal

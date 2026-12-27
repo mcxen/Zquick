@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Zquick.Models;
@@ -133,14 +134,18 @@ public static class ActionExecutor
         }
 
         var dirInfo = new DirectoryInfo(folderPath);
-        DirectoryInfo[] subDirs = SafeGetDirectories(dirInfo, action.SkipHiddenAndSystem)
+        // 单次枚举同时收集文件与目录，既作子文件夹候选，也作完整的同名占用表（含隐藏项）
+        List<FileSystemInfo> entries = GetDirectoryEntries(dirInfo);
+        List<DirectoryInfo> subDirs = entries
+            .OfType<DirectoryInfo>()
+            .Where(d => !action.SkipHiddenAndSystem || !IsHiddenOrSystemSafe(d))
             .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+            .ToList();
 
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (DirectoryInfo sub in subDirs)
+        foreach (FileSystemInfo entry in entries)
         {
-            reserved.Add(sub.FullName);
+            reserved.Add(entry.FullName);
         }
 
         foreach (DirectoryInfo sub in subDirs)
@@ -176,7 +181,7 @@ public static class ActionExecutor
                 continue;
             }
 
-            if (reserved.Contains(newPath) || Directory.Exists(newPath) || File.Exists(newPath))
+            if (reserved.Contains(newPath))
             {
                 plan.Add(new RenamePlanItem
                 {
@@ -215,7 +220,9 @@ public static class ActionExecutor
         else
         {
             targetDirs.AddRange(
-                SafeGetDirectories(new DirectoryInfo(folderPath), action.SkipHiddenAndSystem)
+                GetDirectoryEntries(new DirectoryInfo(folderPath))
+                    .OfType<DirectoryInfo>()
+                    .Where(d => !action.SkipHiddenAndSystem || !IsHiddenOrSystemSafe(d))
                     .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase));
         }
 
@@ -225,7 +232,11 @@ public static class ActionExecutor
         foreach (DirectoryInfo targetDir in targetDirs)
         {
             string baseName = targetDir.Name;
-            FileInfo[] files = SafeGetFiles(targetDir, action.SkipHiddenAndSystem)
+            // 每个目标目录只枚举一次：文件列表用于命名，全量条目进入内存占用表避免逐个查磁盘
+            List<FileSystemInfo> entries = GetDirectoryEntries(targetDir);
+            FileInfo[] files = entries
+                .OfType<FileInfo>()
+                .Where(f => !action.SkipHiddenAndSystem || !IsHiddenOrSystemSafe(f))
                 .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
@@ -234,16 +245,10 @@ public static class ActionExecutor
                 continue;
             }
 
-            // 先占用目录内全部现有路径，防止编号撞车
             var occupied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (FileInfo f in files)
+            foreach (FileSystemInfo entry in entries)
             {
-                occupied.Add(f.FullName);
-            }
-
-            foreach (DirectoryInfo d in SafeGetDirectories(targetDir, skipHiddenSystem: false))
-            {
-                occupied.Add(d.FullName);
+                occupied.Add(entry.FullName);
             }
 
             IEnumerable<IGrouping<string, FileInfo>> groups = action.GroupByExtension
@@ -276,7 +281,7 @@ public static class ActionExecutor
                     }
 
                     bool isCaseOnly = string.Equals(file.FullName, targetPath, StringComparison.OrdinalIgnoreCase);
-                    if (!isCaseOnly && (occupied.Contains(targetPath) || File.Exists(targetPath) || Directory.Exists(targetPath)))
+                    if (!isCaseOnly && occupied.Contains(targetPath))
                     {
                         plan.Add(new RenamePlanItem
                         {
@@ -328,7 +333,7 @@ public static class ActionExecutor
                         string targetName = $"{baseName}{sep}{num}{file.Extension}";
                         targetPath = Path.Combine(targetDir.FullName, targetName);
                         index++;
-                    } while (occupied.Contains(targetPath) || File.Exists(targetPath) || Directory.Exists(targetPath));
+                    } while (occupied.Contains(targetPath));
 
                     occupied.Add(targetPath);
                     plan.Add(new RenamePlanItem
@@ -364,6 +369,11 @@ public static class ActionExecutor
             .ToList();
 
         var plannedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var occupied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (FileSystemInfo entry in entries)
+        {
+            occupied.Add(entry.FullName);
+        }
 
         foreach (FileSystemInfo entry in entries)
         {
@@ -395,7 +405,7 @@ public static class ActionExecutor
             }
 
             bool isCaseOnly = string.Equals(entry.FullName, targetPath, StringComparison.OrdinalIgnoreCase);
-            if (!isCaseOnly && (plannedTargets.Contains(targetPath) || File.Exists(targetPath) || Directory.Exists(targetPath)))
+            if (!isCaseOnly && (plannedTargets.Contains(targetPath) || occupied.Contains(targetPath)))
             {
                 plan.Add(new RenamePlanItem
                 {
@@ -432,17 +442,18 @@ public static class ActionExecutor
         {
             DirectoryInfo current = stack.Pop();
 
-            foreach (FileInfo file in SafeGetFiles(current, skipHiddenSystem))
+            // 单次枚举同时拿到文件与子目录，隐藏目录跳过且不继续深入（与原逻辑一致）
+            foreach (FileSystemInfo entry in GetDirectoryEntries(current))
             {
-                results.Add(file);
-            }
-
-            foreach (DirectoryInfo sub in SafeGetDirectories(current, skipHiddenSystem))
-            {
-                results.Add(sub);
-                if (recursive)
+                if (skipHiddenSystem && IsHiddenOrSystemSafe(entry))
                 {
-                    stack.Push(sub);
+                    continue;
+                }
+
+                results.Add(entry);
+                if (recursive && entry is DirectoryInfo subDir)
+                {
+                    stack.Push(subDir);
                 }
             }
         }
@@ -450,29 +461,42 @@ public static class ActionExecutor
         return results;
     }
 
-    public static RenameBatch? ExecuteRenamePlan(
+    public static RenameExecutionResult ExecuteRenamePlan(
         IReadOnlyList<RenamePlanItem> plan,
         string actionTitle,
         string targetDirectory,
         HistoryService historyService,
-        Action<string> log,
-        Action<int, int> progress,
-        CancellationToken cancellationToken)
+        Action<string>? log = null,
+        Action<int, int>? progress = null,
+        CancellationToken cancellationToken = default,
+        bool verboseLog = true)
     {
         List<RenamePlanItem> runnable = plan.Where(p => p.Selected && !p.Skipped).ToList();
         int total = runnable.Count;
         int current = 0;
 
-        foreach (RenamePlanItem skipped in plan.Where(p => p.Skipped))
+        var result = new RenameExecutionResult
         {
-            log($"[跳过] {skipped.OldName} ({skipped.SkipReason})");
+            SkippedCount = plan.Count - runnable.Count
+        };
+
+        if (verboseLog && log != null)
+        {
+            foreach (RenamePlanItem skipped in plan.Where(p => p.Skipped))
+            {
+                log($"[跳过] {skipped.OldName} ({skipped.SkipReason})");
+            }
         }
 
         if (total == 0)
         {
-            log("没有需要执行重命名的项目。");
-            progress(1, 1);
-            return null;
+            if (verboseLog)
+            {
+                log?.Invoke("没有需要执行重命名的项目。");
+            }
+
+            progress?.Invoke(1, 1);
+            return result;
         }
 
         var batch = new RenameBatch
@@ -481,79 +505,123 @@ public static class ActionExecutor
             TargetDirectory = targetDirectory
         };
 
+        var stopwatch = Stopwatch.StartNew();
+        long lastProgressMs = -100;
+
         foreach (RenamePlanItem item in runnable)
         {
             cancellationToken.ThrowIfCancellationRequested();
             current++;
 
-            try
+            if (string.Equals(item.OldPath, item.NewPath, StringComparison.Ordinal))
             {
-                bool caseOnly = string.Equals(item.OldPath, item.NewPath, StringComparison.OrdinalIgnoreCase) &&
-                                !string.Equals(item.OldPath, item.NewPath, StringComparison.Ordinal);
-
-                if (item.IsDirectory)
-                {
-                    if (!Directory.Exists(item.OldPath))
-                    {
-                        log($"[跳过] 目录已不存在：{item.OldPath}");
-                        progress(current, total);
-                        continue;
-                    }
-
-                    if (!caseOnly && (Directory.Exists(item.NewPath) || File.Exists(item.NewPath)))
-                    {
-                        log($"[跳过] 目标已存在：{item.NewPath}");
-                        progress(current, total);
-                        continue;
-                    }
-
-                    HistoryService.MoveDirectorySafe(item.OldPath, item.NewPath, caseOnly);
-                }
-                else
-                {
-                    if (!File.Exists(item.OldPath))
-                    {
-                        log($"[跳过] 文件已不存在：{item.OldPath}");
-                        progress(current, total);
-                        continue;
-                    }
-
-                    if (!caseOnly && (File.Exists(item.NewPath) || Directory.Exists(item.NewPath)))
-                    {
-                        log($"[跳过] 目标已存在：{item.NewPath}");
-                        progress(current, total);
-                        continue;
-                    }
-
-                    HistoryService.MoveFileSafe(item.OldPath, item.NewPath, caseOnly);
-                }
-
-                batch.Records.Add(new RenameRecord
-                {
-                    OldPath = item.OldPath,
-                    NewPath = item.NewPath,
-                    IsDirectory = item.IsDirectory
-                });
-
-                log($"[OK] {item.OldName} -> {item.NewName}");
+                result.SkippedCount++;
             }
-            catch (Exception ex)
+            else
             {
-                log($"[失败] {item.OldName} -> {item.NewName} : {ex.Message}");
+                bool caseOnly = string.Equals(item.OldPath, item.NewPath, StringComparison.OrdinalIgnoreCase);
+
+                try
+                {
+                    // 直接执行原子改名（MoveFile 本身不会覆盖已有目标），省去改名前 3 次 Exists 磁盘/网络往返
+                    if (item.IsDirectory)
+                    {
+                        HistoryService.MoveDirectorySafe(item.OldPath, item.NewPath, caseOnly);
+                    }
+                    else
+                    {
+                        HistoryService.MoveFileSafe(item.OldPath, item.NewPath, caseOnly);
+                    }
+
+                    batch.Records.Add(new RenameRecord
+                    {
+                        OldPath = item.OldPath,
+                        NewPath = item.NewPath,
+                        IsDirectory = item.IsDirectory
+                    });
+
+                    if (verboseLog)
+                    {
+                        log?.Invoke($"[OK] {item.OldName} -> {item.NewName}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // 仅在失败时才回查路径是否存在，用于区分「目标冲突/源消失跳过」与「真实失败」
+                    bool skipped = false;
+                    string skipReason = "";
+                    if (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        bool sourceMissing = item.IsDirectory
+                            ? !Directory.Exists(item.OldPath)
+                            : !File.Exists(item.OldPath);
+
+                        if (sourceMissing)
+                        {
+                            skipped = true;
+                            skipReason = "源已不存在";
+                        }
+                        else if (!caseOnly && (File.Exists(item.NewPath) || Directory.Exists(item.NewPath)))
+                        {
+                            skipped = true;
+                            skipReason = "目标已存在";
+                        }
+                    }
+
+                    if (skipped)
+                    {
+                        result.SkippedCount++;
+                        if (verboseLog)
+                        {
+                            log?.Invoke($"[跳过] {item.OldName} ({skipReason})");
+                        }
+                    }
+                    else
+                    {
+                        result.FailedCount++;
+                        if (result.Errors.Count < 200)
+                        {
+                            result.Errors.Add($"{item.OldName} -> {item.NewName} : {ex.Message}");
+                        }
+
+                        if (verboseLog)
+                        {
+                            log?.Invoke($"[失败] {item.OldName} -> {item.NewName} : {ex.Message}");
+                        }
+                    }
+                }
             }
 
-            progress(current, total);
+            // 进度回报限流（最多约 30 次/秒 + 最后一次必报），避免高频回调拖慢后台循环
+            if (progress != null)
+            {
+                long nowMs = stopwatch.ElapsedMilliseconds;
+                if (current == total || nowMs - lastProgressMs >= 30)
+                {
+                    progress(current, total);
+                    lastProgressMs = nowMs;
+                }
+            }
         }
 
         if (batch.Records.Count > 0)
         {
             historyService.AddBatch(batch);
-            log($"完成：共重命名 {batch.Records.Count} 项（已记录撤销历史）。");
-            return batch;
+            result.Batch = batch;
+            if (verboseLog)
+            {
+                log?.Invoke($"完成：共重命名 {batch.Records.Count} 项（已记录撤销历史）。");
+            }
+
+            return result;
         }
 
-        log("完成：未修改任何文件或目录。");
-        return null;
+        if (verboseLog)
+        {
+            log?.Invoke("完成：未修改任何文件或目录。");
+        }
+
+        return result;
     }
 
     public static async Task ExecuteCompressSubFoldersAsync(
@@ -870,29 +938,47 @@ public static class ActionExecutor
 
     private static DirectoryInfo[] SafeGetDirectories(DirectoryInfo dir, bool skipHiddenSystem)
     {
-        try
-        {
-            return dir.GetDirectories()
-                .Where(d => !skipHiddenSystem || !IsHiddenOrSystem(d.Attributes))
-                .ToArray();
-        }
-        catch
-        {
-            return Array.Empty<DirectoryInfo>();
-        }
+        return GetDirectoryEntries(dir)
+            .OfType<DirectoryInfo>()
+            .Where(d => !skipHiddenSystem || !IsHiddenOrSystemSafe(d))
+            .ToArray();
     }
 
     private static FileInfo[] SafeGetFiles(DirectoryInfo dir, bool skipHiddenSystem)
     {
+        return GetDirectoryEntries(dir)
+            .OfType<FileInfo>()
+            .Where(f => !skipHiddenSystem || !IsHiddenOrSystemSafe(f))
+            .ToArray();
+    }
+
+    private static List<FileSystemInfo> GetDirectoryEntries(DirectoryInfo dir)
+    {
+        var entries = new List<FileSystemInfo>();
         try
         {
-            return dir.GetFiles()
-                .Where(f => !skipHiddenSystem || !IsHiddenOrSystem(f.Attributes))
-                .ToArray();
+            foreach (FileSystemInfo entry in dir.EnumerateFileSystemInfos())
+            {
+                entries.Add(entry);
+            }
         }
         catch
         {
-            return Array.Empty<FileInfo>();
+            // 目录不可读或扫描期间被移除时保留已枚举到的条目
+        }
+
+        return entries;
+    }
+
+    private static bool IsHiddenOrSystemSafe(FileSystemInfo entry)
+    {
+        try
+        {
+            return IsHiddenOrSystem(entry.Attributes);
+        }
+        catch
+        {
+            return false;
         }
     }
 

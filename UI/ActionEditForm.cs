@@ -162,7 +162,7 @@ public class ActionEditForm : Form
         };
         _chkConfirmBeforeRun = new CheckBox
         {
-            Text = "重命名前弹窗预览并确认",
+            Text = "重命名前弹窗预览并确认（不勾选则直接执行）",
             AutoSize = true,
             Checked = _workingAction.ConfirmBeforeRun,
             Margin = UiHelper.SPad(0, 0, 0, 4)

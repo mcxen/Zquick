@@ -81,6 +81,12 @@ internal static class Program
                     return;
                 }
 
+                if (RenameDirectRunner.IsRenameKind(action.Kind))
+                {
+                    RenameDirectRunner.Run(configService, historyService, cfg, action, folderPath);
+                    return;
+                }
+
                 Application.Run(new RunProgressForm(configService, historyService, cfg, action, folderPath));
                 return;
             }

@@ -76,6 +76,32 @@ public class ConfigService
                 loaded.RootMenuTitle = "Zquick";
             }
 
+            // 旧版本配置一次性迁移为默认免确认直接重命名；用户之后仍可手动改回逐项预览确认
+            if (!loaded.DirectRenameDefaultsApplied)
+            {
+                loaded.ConfirmRenameByDefault = false;
+                foreach (MenuAction action in loaded.Actions)
+                {
+                    if (action != null &&
+                        (action.Kind == ActionKind.AddFolderPrefix ||
+                         action.Kind == ActionKind.RenameFilesByFolder ||
+                         action.Kind == ActionKind.RemovePrefix))
+                    {
+                        action.ConfirmBeforeRun = false;
+                    }
+                }
+
+                loaded.DirectRenameDefaultsApplied = true;
+                try
+                {
+                    Save(loaded);
+                }
+                catch
+                {
+                    // 配置目录不可写时仍保证本次运行按免确认策略生效
+                }
+            }
+
             return loaded;
         }
         catch

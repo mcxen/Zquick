@@ -20,6 +20,11 @@ public static class JsonHelper
         return FormatJson(compact);
     }
 
+    public static string SerializeCompact<T>(T value)
+    {
+        return CreateSerializer().Serialize(value);
+    }
+
     public static T? Deserialize<T>(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
